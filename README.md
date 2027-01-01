@@ -70,22 +70,26 @@ import { Client, generateSessionKey } from "@zanhosting/zanauth";
 const client = new Client("https://auth.example.com", "your-client-id", "your-client-secret");
 ```
 
-- `client.signIn.start(redirectUri, options?)`: Starts an authorization code flow and returns `{ url, pending }`. The options are `scopes` (a list), `prompt`, `loginHint`, `uiLocales`, `resource` (the API the access token is for), and `extraParameters` (further query parameters for the authorize URL, such as `max_age`; naming one the SDK sets itself, such as `scope` or `resource`, throws `invalid_config`).
-- `client.signIn.finish(callbackUrl, pending)`: Validates the callback parameters and exchanges the authorization code for a `Session`.
+- `client.signIn.start(redirectUri, options?)`: Starts an authorization code flow and returns `{ url, pending }`. The options are `scopes` (a list), `prompt`, `loginHint`, `inviteKey` (the `za_invite_key` of an invite link), `uiLocales`, `resource` (the API the access token is for), and `extraParameters` (further query parameters for the authorize URL, such as `max_age`; naming one the SDK sets itself, such as `scope` or `resource`, throws `invalid_config`).
+- `client.signIn.finish(callbackUrl, pending, options?)`: Validates the callback parameters and exchanges the authorization code for a `Session`. The option is `clientIp` (see below).
 - `client.session.seal(value, keys, cookieName?)`: Encrypts a `Session` or a `PendingSignIn` into cookies bound to `cookieName` via AAD (using the first key if you pass a list) and returns `{ cookies, clear }` with the cookies to set and any leftover cookie names to delete. The cookie name is `za_session` for a session and `za_pending` for a pending sign-in unless you pass one. Values longer than 3,800 characters are split across `cookieName` and `cookieName.1`. If a value still exceeds two cookies, the method throws `invalid_config`, and you should store the session in your own backend instead.
 - `client.session.open(source, keys, cookieName?)`: Decrypts and returns the `Session` in `source`, which can be a map of request cookies by name or a single joined cookie string. An expired session throws `token_expired`.
 - `client.session.openPending(source, keys, cookieName?)`: The same for a `PendingSignIn`. An expired one throws `pending_expired`, as `signIn.finish` does.
-- `client.session.refresh(session)`: Refreshes the session and returns a rotated `Session`.
+- `client.session.refresh(session, options?)`: Refreshes the session and returns a rotated `Session`. The option is `clientIp` (see below).
 - `client.signOut.url(session, returnTo)`: Builds the `end_session_endpoint` URL for signing the user out. `session` may be `undefined`.
 - `client.tokens.verifyAccessToken(token, audience)`: Verifies a JWT access token locally. Returns its `Claims`, or throws a `ZanAuthError`.
 - `client.tokens.verifyIdToken(token, nonce)`: Verifies an ID token using the sign-in flow's required nonce. Returns its `Claims`, or throws a `ZanAuthError`.
-- `client.tokens.introspect(staticKey)`: Asks ZanAuth about a static API key and returns an `Introspection`. JWT access tokens are verified locally instead.
-- `client.request.authenticate(req, audience, options?)`: Authenticates an incoming HTTP request. Returns `{ signedIn: true, claims, token }` or `{ signedIn: false, code, reason, requestId }`; it does not throw for a request that is not signed in. The options are `sessionKeys` (give it to authenticate from the session cookie) and `cookieName` (default `za_session`). When the client has a secret, a bearer value that is not a JWT is sent to `introspect`.
+- `client.tokens.introspect(staticKey, options?)`: Asks ZanAuth about a static API key and returns an `Introspection`. JWT access tokens are verified locally instead.
+- `client.request.authenticate(req, audience, options?)`: Authenticates an incoming HTTP request. Returns `{ signedIn: true, claims, token }` or `{ signedIn: false, code, reason, requestId }`; it does not throw for a request that is not signed in. The options are `sessionKeys` (give it to authenticate from the session cookie), `cookieName` (default `za_session`) and `clientIp` (see below). When the client has a secret, a bearer value that is not a JWT is sent to `introspect`.
 - `client.machine.token(scopes, resource?)`: Requests and caches a client-credentials `AccessToken`.
 - `client.account.url()`: Returns the `za_account_endpoint` URL from discovery.
 - `generateSessionKey()`: Returns a new 32-byte key for sealing cookies.
 
-The SDK reads `/.well-known/openid-configuration` and the issuer's keys when it needs them and keeps them for up to 10 minutes. If a token uses an unknown `kid`, the SDK reads the keys again at most once per minute. If a read fails, the SDK continues using its copy.
+The SDK reads `/.well-known/openid-configuration` and the issuer's keys when it needs them and keeps them for up to 10 minutes. If a token uses an unknown `kid`, the SDK reads the keys again at most once per minute. If a read fails, the SDK continues using its copy until 24 hours after the last good read, and then refuses tokens until it can read them again.
+
+### The user's IP address
+
+ZanAuth needs the user's IP address when the organization or the app has the IP address check on, or a static key is limited to address ranges: without it, such a session is refused at its refresh and such a key reads as not active. Pass it as `clientIp` when you finish the sign-in (`signIn.finish`) and at every `session.refresh`, and to `tokens.introspect` and `request.authenticate`. An app that passes it only at the refresh can still sign out a user who has both IPv4 and IPv6. Pass the address your server saw the request come from. If your app is behind a proxy or load balancer, use the address your own proxy recorded, and never a header that a visitor can set. ZanAuth uses it only when your app has a client secret.
 
 ### What the calls return
 
@@ -109,13 +113,14 @@ Web apps sign users out immediately because the browser's `Referer` header ident
 
 ## ZanAuth-initiated sign-in
 
-If your app registers an `initiate_login_uri`, ZanAuth can initiate sign-in by redirecting the user to that URL with `iss` and `login_hint` query parameters:
+If your app registers an `initiate_login_uri`, ZanAuth can initiate sign-in by redirecting the user to that URL with `iss` and `login_hint` query parameters. An invite link also leads there and carries `za_invite_key`. Pass it on, or the invited user can't sign up.
 
 ```ts
 const clients = new Map([first, second].map((client) => [client.issuer, client])); // one client per issuer
 const query = new URL(req.url, "https://app.example").searchParams;
 const { url, pending } = await startFromInitiateLogin(
-  query.get("iss"), query.get("login_hint"), (issuer) => clients.get(issuer), redirectUri);
+  query.get("iss"), query.get("login_hint"), (issuer) => clients.get(issuer), redirectUri,
+  { inviteKey: query.get("za_invite_key") ?? undefined });
 // Seal pending and redirect to url, just like after client.signIn.start.
 ```
 
@@ -146,7 +151,7 @@ node -e "const c=require('crypto'),k=c.generateKeyPairSync('ed25519');require('f
 
 The `client.api` namespace exposes ZanAuth's customer-area management API and is generated from ZanAuth's OpenAPI document. Each method mirrors its HTTP route: fixed path segments become property names, and path IDs become function arguments. For searchable collections, `list` iterates through all pages automatically, `listPage` fetches a single page, and `getOverview` returns the summary data shown alongside the list. Create methods return the new resource's `id` and `location`.
 
-Requests go to `https://zanauth.com` by default, and you can override that URL with `apiUrl`. Unless you pass a key, the client authenticates with its own machine token, which works only when the client's issuer is ZanAuth's own organization. For any other client, pass an `apiToken` callback that returns a static key from your ZanAuth account.
+Requests go to `https://zanauth.com` by default, and you can override that URL with `apiUrl` (https; plain http only for localhost). Unless you pass a key, the client authenticates with its own machine token, which works only when the client's issuer is ZanAuth's own organization. For any other client, pass an `apiToken` callback that returns a static key from your ZanAuth account.
 
 ```ts
 const zanauth = new Client("https://auth.zanauth.com", "manage", undefined, { apiToken: async () => process.env.ZANAUTH_KEY });

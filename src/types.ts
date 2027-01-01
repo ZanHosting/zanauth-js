@@ -108,6 +108,8 @@ export interface SignInOptions {
   /** Preferred UI locales (space-separated or array). */
   uiLocales?: string | string[];
   loginHint?: string;
+  /** The `za_invite_key` of an invite link, so that an invited user can sign up. */
+  inviteKey?: string;
   /** The API the access token is for (RFC 8707): its audience URN or one of its resource URLs. */
   resource?: string;
   /** Further query parameters for the authorize URL, such as `max_age`. */
@@ -171,7 +173,16 @@ export interface RequestLike {
   headers: Headers | Record<string, string | string[] | undefined>;
 }
 
-export interface AuthenticateOptions {
+export interface ClientIpOptions {
+  /**
+   * The user's IP address, which ZanAuth needs when the organization or app has the IP address check on,
+   * or a static key is limited to address ranges. Pass the address your server saw the user at, or the
+   * one your own proxy tells you, never a header a visitor can set.
+   */
+  clientIp?: string;
+}
+
+export interface AuthenticateOptions extends ClientIpOptions {
   /** Name of the session cookie. Defaults to "za_session". */
   cookieName?: string;
   /**

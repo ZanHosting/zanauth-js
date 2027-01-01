@@ -280,6 +280,7 @@ export function createApi(request: Request) {
           },
         },
         team: {
+          deleteRoleInvite: (galaxyId: string, solarSystemId: string, roleInviteId: string, options?: CallOptions) => request("DELETE", `/galaxies/${segment(galaxyId)}/solar_systems/${segment(solarSystemId)}/team/role_invites/${segment(roleInviteId)}`, { ...options }),
           get: (galaxyId: string, solarSystemId: string, beingId: string, options?: CallOptions) => request("GET", `/galaxies/${segment(galaxyId)}/solar_systems/${segment(solarSystemId)}/team/${segment(beingId)}`, { ...options }),
           invite: (galaxyId: string, solarSystemId: string, body: Body, options?: CallOptions) => request("POST", `/galaxies/${segment(galaxyId)}/solar_systems/${segment(solarSystemId)}/team`, { ...options, body }),
           list: (galaxyId: string, solarSystemId: string, options?: CallOptions) => request("GET", `/galaxies/${segment(galaxyId)}/solar_systems/${segment(solarSystemId)}/team`, { ...options }),
@@ -323,6 +324,7 @@ export function createApi(request: Request) {
         },
       },
       team: {
+        deleteRoleInvite: (galaxyId: string, roleInviteId: string, options?: CallOptions) => request("DELETE", `/galaxies/${segment(galaxyId)}/team/role_invites/${segment(roleInviteId)}`, { ...options }),
         get: (galaxyId: string, beingId: string, options?: CallOptions) => request("GET", `/galaxies/${segment(galaxyId)}/team/${segment(beingId)}`, { ...options }),
         invite: (galaxyId: string, body: Body, options?: CallOptions) => request("POST", `/galaxies/${segment(galaxyId)}/team`, { ...options, body }),
         list: (galaxyId: string, options?: CallOptions) => request("GET", `/galaxies/${segment(galaxyId)}/team`, { ...options }),

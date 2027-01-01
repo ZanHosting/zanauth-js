@@ -19,6 +19,7 @@ import {
 import type {
   AccessToken,
   AuthenticateOptions,
+  ClientIpOptions,
   ClientCredential,
   ClientOptions,
   DiscoveryDocument,
@@ -37,6 +38,8 @@ const DEFAULT_SCOPES = ["openid", "profile", "email"];
 const JWKS_MIN_REFETCH_MS = 60_000;
 // Re-fetch discovery and JWKS after 10 minutes so removed keys stop being trusted.
 const CACHE_MAX_AGE_MS = 600_000;
+// A copy that can't be read again is used until this long after its last good read.
+const CACHE_END_MS = 86_400_000;
 // A sign-in at ZanAuth can take up to two hours, so the pending sign-in has to outlast that.
 const DEFAULT_PENDING_LIFETIME_SECONDS = 7500;
 // Used when ZanAuth does not say when the session ends.
@@ -70,10 +73,44 @@ interface TokenEndpointResponse {
 
 const DEFAULT_API_URL = "https://zanauth.com";
 
+/**
+ * The issuer names the signing keys and `apiUrl` carries a bearer token: https, or plain http to this
+ * machine only.
+ */
+function requireSafeUrl(name: "issuer" | "apiUrl", address: string): void {
+  let url: URL | undefined;
+  try {
+    url = new URL(address);
+  } catch {
+    // Said below.
+  }
+  const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url?.protocol !== "https:" && !local) {
+    throw new ZanAuthError("invalid_config", `${name} must use https, except on localhost.`);
+  }
+}
+
+const IPV4 = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+
+/** Refuses a given client IP that is no IPv4 or IPv6 address, before anything is sent. */
+function requireIpAddress(address: string | undefined): void {
+  if (address === undefined || IPV4.test(address)) return;
+  // The URL parser reads an IPv6 address between brackets; the characters are checked first.
+  if (typeof address === "string" && address.includes(":") && /^[0-9a-fA-F:.]+$/.test(address)) {
+    try {
+      new URL(`http://[${address}]/`);
+      return;
+    } catch {
+      // Said below.
+    }
+  }
+  throw new ZanAuthError("invalid_config", "clientIp must be an IP address.");
+}
+
 export class Client {
   readonly issuer: string;
   readonly clientId: string;
-  private readonly credential?: ClientCredential;
+  readonly #credential?: ClientCredential;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly nowSeconds: () => number;
 
@@ -81,16 +118,18 @@ export class Client {
   private discoveryReadMs = 0;
   private discoveryTriedMs = 0;
   private discoveryInFlight?: Promise<DiscoveryDocument>;
+  private discoveryError?: unknown;
   private jwksCache = new Map<string, Jwk>();
   private jwksLoaded = false;
   private jwksReadMs = 0;
   private jwksTriedMs = 0;
   private jwksInFlight?: Promise<void>;
-  private machineTokenCache = new Map<string, { token: AccessToken; lifetimeSeconds: number }>();
+  private jwksError?: unknown;
+  readonly #machineTokenCache = new Map<string, { token: AccessToken; lifetimeSeconds: number }>();
 
   readonly signIn: {
     start: (redirectUri: string, options?: SignInOptions) => Promise<SignInStart>;
-    finish: (callbackUrl: string | URL, pending: PendingSignIn) => Promise<Session>;
+    finish: (callbackUrl: string | URL, pending: PendingSignIn, options?: ClientIpOptions) => Promise<Session>;
   };
 
   readonly session: {
@@ -98,7 +137,7 @@ export class Client {
     seal: (value: Session | PendingSignIn, keys: SessionKeys, cookieName?: string) => Promise<SealedCookies>;
     open: (source: CookieSource, keys: SessionKeys, cookieName?: string) => Promise<Session>;
     openPending: (source: CookieSource, keys: SessionKeys, cookieName?: string) => Promise<PendingSignIn>;
-    refresh: (session: Session) => Promise<Session>;
+    refresh: (session: Session, options?: ClientIpOptions) => Promise<Session>;
   };
 
   readonly signOut: {
@@ -110,7 +149,7 @@ export class Client {
     verifyAccessToken: (token: string, audience: string | string[]) => Promise<Claims>;
     /** Gives the claims, and throws `ZanAuthError` for a token that fails a check. */
     verifyIdToken: (token: string, nonce: string) => Promise<Claims>;
-    introspect: (staticKey: string) => Promise<Introspection>;
+    introspect: (staticKey: string, options?: ClientIpOptions) => Promise<Introspection>;
   };
 
   readonly request: {
@@ -155,29 +194,27 @@ export class Client {
     } catch {
       throw new ZanAuthError("invalid_config", "issuer must be a valid absolute URL.");
     }
-    if (parsedIssuer.protocol !== "https:" && parsedIssuer.protocol !== "http:") {
-      throw new ZanAuthError("invalid_config", "issuer must use https or http.");
-    }
+    requireSafeUrl("issuer", issuer);
     this.issuer = parsedIssuer.origin + parsedIssuer.pathname.replace(/\/+$/, "");
 
     if (typeof clientId !== "string" || clientId.trim().length === 0) {
       throw new ZanAuthError("invalid_config", "clientId must be a non-empty string.");
     }
     this.clientId = clientId;
-    this.credential = credential;
+    this.#credential = credential;
     this.fetchImpl = options?.fetch ?? globalThis.fetch.bind(globalThis);
     this.nowSeconds = options?.clock ?? (() => Math.floor(Date.now() / 1000));
 
     this.signIn = {
       start: (redirectUri, opts) => this.startSignIn(redirectUri, opts),
-      finish: (callbackUrl, pending) => this.finishSignIn(callbackUrl, pending),
+      finish: (callbackUrl, pending, options) => this.finishSignIn(callbackUrl, pending, options),
     };
 
     this.session = {
       seal: (value, keys, cookieName) => sealValue(value, keys, cookieName),
       open: (source, keys, cookieName) => openSession(source, keys, this.nowSeconds(), cookieName),
       openPending: (source, keys, cookieName) => openPending(source, keys, this.nowSeconds(), cookieName),
-      refresh: (sess) => this.refreshSession(sess),
+      refresh: (sess, options) => this.refreshSession(sess, options),
     };
 
     this.signOut = {
@@ -187,7 +224,7 @@ export class Client {
     this.tokens = {
       verifyAccessToken: (token, audience) => this.verifyAccessToken(token, audience),
       verifyIdToken: (token, nonce) => this.verifyIdToken(token, nonce),
-      introspect: (staticKey) => this.introspectToken(staticKey),
+      introspect: (staticKey, options) => this.introspectToken(staticKey, options),
     };
 
     this.request = {
@@ -207,6 +244,7 @@ export class Client {
     };
 
     const apiUrl = options?.apiUrl ?? DEFAULT_API_URL;
+    requireSafeUrl("apiUrl", apiUrl);
     const apiToken = options?.apiToken ?? (async () => (await this.getMachineToken([], apiUrl)).token);
     this.api = createApi(createRequest(this.fetchImpl, apiUrl, apiToken));
   }
@@ -217,7 +255,12 @@ export class Client {
    */
   private async discover(): Promise<DiscoveryDocument> {
     const nowMs = this.nowSeconds() * 1000;
-    const cached = this.discoveryCache;
+    const ended = this.discoveryCache !== undefined && nowMs - this.discoveryReadMs >= CACHE_END_MS;
+    const cached = ended ? undefined : this.discoveryCache;
+    // With the copy's time over, a failed read is still tried only once a minute.
+    if (ended && !this.discoveryInFlight && nowMs - this.discoveryTriedMs < JWKS_MIN_REFETCH_MS) {
+      throw this.discoveryError;
+    }
     if (cached && (nowMs - this.discoveryReadMs < CACHE_MAX_AGE_MS || nowMs - this.discoveryTriedMs < JWKS_MIN_REFETCH_MS)) {
       return cached;
     }
@@ -234,7 +277,8 @@ export class Client {
             return doc;
           },
           (err) => {
-            if (this.discoveryCache) {
+            this.discoveryError = err;
+            if (this.discoveryCache && nowMs - this.discoveryReadMs < CACHE_END_MS) {
               return this.discoveryCache;
             }
             throw err;
@@ -283,13 +327,17 @@ export class Client {
    */
   private async fetchJwks(force = false): Promise<Jwk[]> {
     const nowMs = this.nowSeconds() * 1000;
-    if (this.jwksLoaded) {
+    const ended = this.jwksLoaded && nowMs - this.jwksReadMs >= CACHE_END_MS;
+    if (ended && !this.jwksInFlight && nowMs - this.jwksTriedMs < JWKS_MIN_REFETCH_MS) {
+      throw this.jwksError;
+    }
+    if (this.jwksLoaded && !ended) {
       const fresh = nowMs - this.jwksReadMs < CACHE_MAX_AGE_MS;
       if ((fresh && !force) || nowMs - this.jwksTriedMs < JWKS_MIN_REFETCH_MS) {
         return Array.from(this.jwksCache.values());
       }
     }
-    if (this.jwksLoaded && !force && this.jwksInFlight) {
+    if (this.jwksLoaded && !ended && !force && this.jwksInFlight) {
       return Array.from(this.jwksCache.values());
     }
     if (!this.jwksInFlight) {
@@ -300,7 +348,8 @@ export class Client {
             this.jwksReadMs = nowMs;
           },
           (err) => {
-            if (!this.jwksLoaded) {
+            this.jwksError = err;
+            if (!this.jwksLoaded || nowMs - this.jwksReadMs >= CACHE_END_MS) {
               throw err;
             }
           },
@@ -417,6 +466,10 @@ export class Client {
     for (const [k, v] of extra) {
       url.searchParams.set(k, v);
     }
+    // After the extra parameters: an app may still send it there, and the option counts over it.
+    if (options?.inviteKey) {
+      url.searchParams.set("za_invite_key", options.inviteKey);
+    }
 
     return {
       url: url.toString(),
@@ -430,7 +483,12 @@ export class Client {
     };
   }
 
-  private async finishSignIn(callbackUrl: string | URL, pending: PendingSignIn): Promise<Session> {
+  private async finishSignIn(
+    callbackUrl: string | URL,
+    pending: PendingSignIn,
+    options?: ClientIpOptions,
+  ): Promise<Session> {
+    requireIpAddress(options?.clientIp);
     const doc = await this.discover();
     let url: URL;
     try {
@@ -475,6 +533,7 @@ export class Client {
     params.set("code", code);
     params.set("redirect_uri", pending.redirectUri);
     params.set("code_verifier", pending.codeVerifier);
+    if (options?.clientIp !== undefined) params.set("za_client_ip", options.clientIp);
 
     const tokenRes = await this.postTokenRequest(doc.token_endpoint, params, true);
 
@@ -483,13 +542,15 @@ export class Client {
     return this.toSession(tokenRes, claims);
   }
 
-  private async refreshSession(session: Session): Promise<Session> {
+  private async refreshSession(session: Session, options?: ClientIpOptions): Promise<Session> {
     if (!session.refreshToken) {
       throw new ZanAuthError("invalid_session", "Session does not contain a refresh token.");
     }
+    requireIpAddress(options?.clientIp);
     const doc = await this.discover();
     const params = new URLSearchParams();
     params.set("grant_type", "refresh_token");
+    if (options?.clientIp !== undefined) params.set("za_client_ip", options.clientIp);
     params.set("refresh_token", session.refreshToken);
 
     const tokenRes = await this.postTokenRequest(doc.token_endpoint, params, true);
@@ -508,7 +569,7 @@ export class Client {
       next.refreshToken = session.refreshToken;
     }
     // Keep the previous ID token on public apps when a refresh response omits one.
-    if (!next.idToken && session.idToken && !this.credential) {
+    if (!next.idToken && session.idToken && !this.#credential) {
       next.idToken = session.idToken;
     }
     // Preserve the previous subject and issuer if omitted so future refreshes can still check them.
@@ -538,7 +599,7 @@ export class Client {
     if (tokenRes.refresh_token) {
       session.refreshToken = tokenRes.refresh_token;
     }
-    if (tokenRes.id_token && !this.credential) {
+    if (tokenRes.id_token && !this.#credential) {
       session.idToken = tokenRes.id_token;
     }
     return session;
@@ -600,13 +661,15 @@ export class Client {
     });
   }
 
-  private async introspectToken(staticKey: string): Promise<Introspection> {
+  private async introspectToken(staticKey: string, options?: ClientIpOptions): Promise<Introspection> {
+    requireIpAddress(options?.clientIp);
     const doc = await this.discover();
     if (!doc.introspection_endpoint) {
       throw new ZanAuthError("discovery_failed", "Discovery document has no introspection_endpoint.");
     }
     const params = new URLSearchParams();
     params.set("token", staticKey);
+    if (options?.clientIp !== undefined) params.set("za_client_ip", options.clientIp);
     const headers = new Headers({
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
@@ -616,6 +679,7 @@ export class Client {
       method: "POST",
       headers,
       body: params.toString(),
+      redirect: "manual",
     });
     const raw = await readJsonResponse<Record<string, unknown>>(response, "http_error");
     return {
@@ -634,10 +698,11 @@ export class Client {
     options?: AuthenticateOptions,
   ): Promise<AuthResult> {
     try {
+      requireIpAddress(options?.clientIp);
       const bearer = extractBearerToken(req);
       if (bearer) {
         if (bearer.split(".").length !== 3 && this.canIntrospect()) {
-          const info = await this.introspectForRequest(bearer);
+          const info = await this.introspectForRequest(bearer, options);
           if (!info.active) {
             throw new ZanAuthError("invalid_token", "Static API key is not active.");
           }
@@ -681,9 +746,9 @@ export class Client {
     }
   }
 
-  private async introspectForRequest(staticKey: string): Promise<Introspection> {
+  private async introspectForRequest(staticKey: string, options?: ClientIpOptions): Promise<Introspection> {
     try {
-      return await this.introspectToken(staticKey);
+      return await this.introspectToken(staticKey, options);
     } catch (err) {
       throw err instanceof ZanAuthError
         ? err
@@ -692,7 +757,7 @@ export class Client {
   }
 
   private canIntrospect(): boolean {
-    return typeof this.credential === "string" || this.credential?.type === "client_secret";
+    return typeof this.#credential === "string" || this.#credential?.type === "client_secret";
   }
 
   private async getMachineToken(scopes: string[], resource?: string): Promise<AccessToken> {
@@ -704,7 +769,7 @@ export class Client {
     const cacheKey = `${resource ?? ""}|${scopeStr}`;
     const now = this.nowSeconds();
 
-    const cached = this.machineTokenCache.get(cacheKey);
+    const cached = this.#machineTokenCache.get(cacheKey);
     if (cached) {
       const refreshMargin = Math.min(30, Math.max(5, Math.floor(cached.lifetimeSeconds * 0.1)));
       if (now < cached.token.expiresAt - refreshMargin) {
@@ -732,7 +797,7 @@ export class Client {
     if (tokenRes.scope) {
       token.scope = tokenRes.scope;
     }
-    this.machineTokenCache.set(cacheKey, { token, lifetimeSeconds: expiresIn });
+    this.#machineTokenCache.set(cacheKey, { token, lifetimeSeconds: expiresIn });
     return token;
   }
 
@@ -750,6 +815,7 @@ export class Client {
       method: "POST",
       headers,
       body: params.toString(),
+      redirect: "manual",
     });
     return await readJsonResponse<TokenEndpointResponse>(response, "oauth_error");
   }
@@ -760,7 +826,7 @@ export class Client {
     headers: Headers,
     allowPublic: boolean,
   ): Promise<void> {
-    if (!this.credential) {
+    if (!this.#credential) {
       if (!allowPublic) {
         throw new ZanAuthError(
           "missing_credential",
@@ -771,23 +837,23 @@ export class Client {
       return;
     }
 
-    if (typeof this.credential === "string") {
-      headers.set("Authorization", `Basic ${btoa(`${this.clientId}:${this.credential}`)}`);
+    if (typeof this.#credential === "string") {
+      headers.set("Authorization", `Basic ${btoa(`${this.clientId}:${this.#credential}`)}`);
       return;
     }
 
-    if (this.credential.type === "client_secret") {
-      headers.set("Authorization", `Basic ${btoa(`${this.clientId}:${this.credential.clientSecret}`)}`);
+    if (this.#credential.type === "client_secret") {
+      headers.set("Authorization", `Basic ${btoa(`${this.clientId}:${this.#credential.clientSecret}`)}`);
       return;
     }
 
-    if (this.credential.type === "private_key") {
+    if (this.#credential.type === "private_key") {
       const assertion = await createClientAssertion({
         clientId: this.clientId,
         tokenEndpoint,
-        alg: this.credential.alg,
-        privateKey: this.credential.key as Jwk | CryptoKey,
-        kid: this.credential.kid,
+        alg: this.#credential.alg,
+        privateKey: this.#credential.key as Jwk | CryptoKey,
+        kid: this.#credential.kid,
         nowSeconds: this.nowSeconds(),
       });
       params.set("client_id", this.clientId);

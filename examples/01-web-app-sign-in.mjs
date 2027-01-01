@@ -106,10 +106,13 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/logout") {
       const rawSession = sessionValue(req.headers.cookie);
+      // Only this app's own form signs out: another site's link is a GET, and its POST brings no SameSite=Lax cookie.
+      if (req.method !== "POST" || !rawSession) {
+        res.writeHead(302, { Location: "/" }).end();
+        return;
+      }
       // An expired or unreadable cookie still signs out, without the session.
-      const session = rawSession
-        ? await client.session.open(rawSession, SESSION_KEY, "za_session").catch(() => undefined)
-        : undefined;
+      const session = await client.session.open(rawSession, SESSION_KEY, "za_session").catch(() => undefined);
       const logoutUrl = await client.signOut.url(session, `${BASE_URL}/`);
       res.writeHead(302, {
         Location: logoutUrl,
@@ -155,8 +158,8 @@ const server = http.createServer(async (req, res) => {
     }
     const session = await openSession(res, rawSession);
     const accountUrl = await client.account.url();
-    // A link sends this page's address along, so ZanAuth signs the user out without asking.
-    page(res, `Signed in as ${escape(session.subject)}. <a href="${escape(accountUrl)}">Account</a> <a href="/logout">Sign out</a>`);
+    // The button's request says which site it comes from, so ZanAuth signs the user out without asking.
+    page(res, `Signed in as ${escape(session.subject)}. <a href="${escape(accountUrl)}">Account</a> <form method="post" action="/logout"><button>Sign out</button></form>`);
   } catch (err) {
     res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`${escape(err.code ?? "unknown")}: ${escape(err.message)} <a href="/login">Sign in again</a>`);

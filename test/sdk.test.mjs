@@ -624,6 +624,11 @@ describe("ZanAuth JavaScript SDK", () => {
     assert.equal(new URL(bare.url).searchParams.get("scope"), "openid profile email");
     const extra = await client.signIn.start(redirect, { extraParameters: { max_age: "0" } });
     assert.equal(new URL(extra.url).searchParams.get("max_age"), "0");
+    // An invite key is sent, counts over one among the extra parameters, and an empty one is left out.
+    const invited = await client.signIn.start(redirect, { inviteKey: "k1", extraParameters: { za_invite_key: "k0" } });
+    assert.equal(new URL(invited.url).searchParams.get("za_invite_key"), "k1");
+    const plain = await startFromInitiateLogin(issuer, "a@b.test", () => client, redirect, { inviteKey: "" });
+    assert.equal(new URL(plain.url).searchParams.has("za_invite_key"), false);
   });
 
   it("checks an ID token's nonce, typ and azp", async () => {

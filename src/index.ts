@@ -7,6 +7,7 @@ export type { CookieSource, SealedCookies, SessionKey, SessionKeys } from "./ses
 export type {
   AccessToken,
   AuthenticateOptions,
+  ClientIpOptions,
   Claims,
   ClientCredential,
   ClientOptions,

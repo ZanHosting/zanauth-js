@@ -2,6 +2,18 @@
 
 Versions follow [Calendar Versioning](https://calver.org): year, month, and a number that counts up within the month.
 
+## 2026.12.2
+
+- The sign-in options take `inviteKey`, the `za_invite_key` of an invite link, so that an invited user can sign up.
+- The customer area takes back a role invite to a team: `team.deleteRoleInvite`, for a galaxy and for a solar system.
+- The token, refresh and introspection calls follow no redirect.
+- A printed client leaves out the client secret, the private key and the machine tokens it holds.
+- The issuer takes plain http only for localhost: an app that reaches ZanAuth on another machine over plain http stops working until the address is https.
+- `apiUrl` takes plain http only for localhost: an app that reaches another machine over plain http stops working until the address is https.
+- An app that hasn't been able to read ZanAuth's keys for 24 hours refuses tokens until it can.
+- `signIn.finish`, `session.refresh`, `tokens.introspect` and `request.authenticate` take the user's IP address as `clientIp`, which ZanAuth needs when the IP address check is on or a static key is limited to address ranges.
+- The web sign-in example signs out only on a POST from its own page.
+
 ## 2026.12.1
 
 - A token whose header has `crit` is refused, as RFC 7515 requires.
