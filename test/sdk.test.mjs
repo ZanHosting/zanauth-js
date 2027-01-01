@@ -199,6 +199,12 @@ describe("ZanAuth JavaScript SDK", () => {
     const badTyp = await mk({ alg: "EdDSA", typ: "JWT", kid: "kid-1" }, basePayload);
     await assert.rejects(client.tokens.verifyAccessToken(badTyp, "api"), { code: "invalid_token_type" });
 
+    // A header with "crit" is refused, whatever it holds
+    for (const crit of [["x-unknown"], []]) {
+      const marked = await mk({ alg: "EdDSA", typ: "at+jwt", kid: "kid-1", crit }, basePayload);
+      await assert.rejects(client.tokens.verifyAccessToken(marked, "api"), { code: "invalid_token" });
+    }
+
     // Bad signature
     const badSig = await mk({ alg: "EdDSA", typ: "at+jwt", kid: "kid-1" }, basePayload, other.kp.privateKey);
     await assert.rejects(client.tokens.verifyAccessToken(badSig, "api"), { code: "invalid_signature" });

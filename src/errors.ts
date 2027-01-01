@@ -1,7 +1,7 @@
 import type { Claims } from "./types.js";
 
 export const SDK_NAME = "zanauth-js";
-export const SDK_VERSION = "2026.12.0";
+export const SDK_VERSION = "2026.12.1";
 export const SDK_USER_AGENT = `${SDK_NAME}/${SDK_VERSION}`;
 
 /** Shared error code table used across all ZanAuth SDKs. */

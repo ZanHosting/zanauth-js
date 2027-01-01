@@ -50,6 +50,16 @@ const setCookies = ({ cookies, clear }, extra = "") => [
   ...clearCookies(clear),
 ];
 
+/** Opens the sealed session. One that has ended, or that another key sealed, is removed, so the next visit starts over. */
+async function openSession(res, raw) {
+  try {
+    return await client.session.open(raw, SESSION_KEY, "za_session");
+  } catch (err) {
+    res.setHeader("Set-Cookie", clearCookies(["za_session", "za_session.1"]));
+    throw err;
+  }
+}
+
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function page(res, body) {
@@ -58,9 +68,10 @@ function page(res, body) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", BASE_URL);
-
   try {
+    // Inside the try: an address such as "//" can't be read, and an error out here would end the server.
+    const url = new URL(req.url ?? "/", BASE_URL);
+
     if (url.pathname === "/login") {
       const { url: authorizeUrl, pending } = await client.signIn.start(REDIRECT_URI);
       const sealed = await client.session.seal(pending, SESSION_KEY, "za_pending");
@@ -114,8 +125,20 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(401).end("Not signed in.");
         return;
       }
-      const session = await client.session.open(rawSession, SESSION_KEY, "za_session");
-      const refreshed = await client.session.refresh(session);
+      const session = await openSession(res, rawSession);
+      let refreshed;
+      try {
+        refreshed = await client.session.refresh(session);
+      } catch (err) {
+        // Only invalid_grant ends the session. After anything else, such as an outage, it stays and the next request tries again.
+        if (err.oauthError !== "invalid_grant") {
+          console.error(`Refresh failed: ${err.code} ${err.oauthError ?? ""}: ${err.message}`);
+          res.writeHead(503, { "Content-Type": "text/plain" }).end("We couldn't refresh your session right now. Reload the page to try again.");
+          return;
+        }
+        res.setHeader("Set-Cookie", clearCookies(["za_session", "za_session.1"]));
+        throw err;
+      }
       const sealed = await client.session.seal(refreshed, SESSION_KEY, "za_session");
       res.writeHead(200, {
         "Content-Type": "text/plain",
@@ -130,16 +153,12 @@ const server = http.createServer(async (req, res) => {
       page(res, '<a href="/login">Sign in</a>');
       return;
     }
-    const session = await client.session.open(rawSession, SESSION_KEY, "za_session");
+    const session = await openSession(res, rawSession);
     const accountUrl = await client.account.url();
     // A link sends this page's address along, so ZanAuth signs the user out without asking.
     page(res, `Signed in as ${escape(session.subject)}. <a href="${escape(accountUrl)}">Account</a> <a href="/logout">Sign out</a>`);
   } catch (err) {
-    // A session that has ended, or a cookie another key sealed, is removed, so the next visit starts over.
-    res.writeHead(400, {
-      "Content-Type": "text/html; charset=utf-8",
-      "Set-Cookie": clearCookies(["za_session", "za_session.1"]),
-    });
+    res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`${escape(err.code ?? "unknown")}: ${escape(err.message)} <a href="/login">Sign in again</a>`);
   }
 });

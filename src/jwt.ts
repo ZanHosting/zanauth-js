@@ -119,6 +119,10 @@ export async function verifyJwt(token: string, options: VerifyJwtOptions): Promi
       );
   }
 
+  if (Object.hasOwn(header, "crit")) {
+    throw new ZanAuthError("invalid_token", "JWT header has critical extensions (crit), and this SDK supports none.");
+  }
+
   if (options.requiredTypes && options.requiredTypes.length > 0) {
     const typ = header.typ;
     if (typeof typ !== "string" || !options.requiredTypes.includes(typ.toLowerCase())) {
