@@ -1,6 +1,6 @@
 {
   "name": "@zanhosting/zanauth",
-  "version": "2026.12.2",
+  "version": "2027.1.0",
   "description": "Official ZanAuth SDK for JavaScript and TypeScript: sign-in, sealed sessions, token verification, and the management API, with no dependencies.",
   "license": "Apache-2.0",
   "author": "ZanHosting Corporation",

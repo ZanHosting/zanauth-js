@@ -60,6 +60,12 @@ async function openSession(res, raw) {
   }
 }
 
+// The user's IP address, as this server saw the request come from. Behind a proxy or load balancer, use the address your own proxy recorded, and never a header that a visitor can set.
+function clientIp(req) {
+  // A link-local IPv6 address comes with its network interface after a %, which is no part of the address.
+  return req.socket.remoteAddress?.split("%")[0];
+}
+
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function page(res, body) {
@@ -91,7 +97,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const pending = await client.session.openPending(rawPending, SESSION_KEY, "za_pending");
-      const session = await client.signIn.finish(url, pending);
+      const session = await client.signIn.finish(url, pending, { clientIp: clientIp(req) });
       const sealed = await client.session.seal(session, SESSION_KEY, "za_session");
       res.writeHead(302, {
         Location: "/",
@@ -131,7 +137,7 @@ const server = http.createServer(async (req, res) => {
       const session = await openSession(res, rawSession);
       let refreshed;
       try {
-        refreshed = await client.session.refresh(session);
+        refreshed = await client.session.refresh(session, { clientIp: clientIp(req) });
       } catch (err) {
         // Only invalid_grant ends the session. After anything else, such as an outage, it stays and the next request tries again.
         if (err.oauthError !== "invalid_grant") {

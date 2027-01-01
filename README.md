@@ -87,6 +87,8 @@ const client = new Client("https://auth.example.com", "your-client-id", "your-cl
 
 The SDK reads `/.well-known/openid-configuration` and the issuer's keys when it needs them and keeps them for up to 10 minutes. If a token uses an unknown `kid`, the SDK reads the keys again at most once per minute. If a read fails, the SDK continues using its copy until 24 hours after the last good read, and then refuses tokens until it can read them again.
 
+**Slow connections on Node.** Node gives each of a name's addresses 250 ms to connect. On a server that needs longer to reach ZanAuth, a call fails with the code `network_error`, and the error's `cause.cause.code` is `ETIMEDOUT`. Node's own option gives it more time: `node --network-family-autoselection-attempt-timeout=2000 app.js`.
+
 ### The user's IP address
 
 ZanAuth needs the user's IP address when the organization or the app has the IP address check on, or a static key is limited to address ranges: without it, such a session is refused at its refresh and such a key reads as not active. Pass it as `clientIp` when you finish the sign-in (`signIn.finish`) and at every `session.refresh`, and to `tokens.introspect` and `request.authenticate`. An app that passes it only at the refresh can still sign out a user who has both IPv4 and IPv6. Pass the address your server saw the request come from. If your app is behind a proxy or load balancer, use the address your own proxy recorded, and never a header that a visitor can set. ZanAuth uses it only when your app has a client secret.
@@ -141,7 +143,7 @@ Set `ZANAUTH_AUDIENCE` to your API's audience value, which is shown on that app'
 
 To see an API accept a machine's token, start example 2 and run the machine token example with `EXAMPLE_API_URL=http://localhost:3001/`; it sends the token there and prints the answer.
 
-The machine-token example signs with a key instead of the secret when `ZANAUTH_KEY_FILE` names one: a private key as a JWK (JSON), Ed25519 unless `ZANAUTH_KEY_ALG` says otherwise. This makes the key and prints the public half, which you add to the machine in ZanAuth:
+The machine-token example signs with a key instead of the secret when `ZANAUTH_KEY_FILE` names one: a private key as a JWK (JSON), Ed25519 unless `ZANAUTH_KEY_ALG` says otherwise. This makes the key and prints the public half, which you add to the machine in ZanAuth (adding a secret or a key to a machine takes the Credentials manager role):
 
 ```sh
 node -e "const c=require('crypto'),k=c.generateKeyPairSync('ed25519');require('fs').writeFileSync('machine-key.jwk',JSON.stringify(k.privateKey.export({format:'jwk'})),{mode:0o600});console.log(k.publicKey.export({type:'spki',format:'pem'}))"

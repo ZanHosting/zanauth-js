@@ -2,6 +2,14 @@
 
 Versions follow [Calendar Versioning](https://calver.org): year, month, and a number that counts up within the month.
 
+## 2027.1.0
+
+- The library itself is unchanged since 2026.12.2.
+- The web sign-in example passes the user's IP address when it finishes the sign-in and at every refresh, as ZanAuth's IP address check needs.
+- The README says that adding a secret or a key to a machine takes the Credentials manager role.
+- The README says what Node does on a slow connection, and names its option that gives it more time.
+- The sign-up fields and an app's profile fields take only -1 (off), 1 (optional) or 100 (required), as their descriptions say.
+
 ## 2026.12.2
 
 - The sign-in options take `inviteKey`, the `za_invite_key` of an invite link, so that an invited user can sign up.
